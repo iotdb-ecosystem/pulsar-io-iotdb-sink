@@ -98,3 +98,6 @@ Upstream candidate. Intended for the Apache Pulsar IO connector catalog; maintai
 
 Apache-2.0. See [LICENSE](LICENSE).
 
+The Java package `org.apache.pulsar.io.iotdb` follows the Pulsar IO connector naming convention and does not indicate
+ownership by or affiliation with the Apache Software Foundation.
+

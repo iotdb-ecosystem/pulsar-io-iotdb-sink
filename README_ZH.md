@@ -98,3 +98,5 @@ ACTION=INSERT
 
 Apache-2.0，详见 [LICENSE](LICENSE)。
 
+Java 包名 `org.apache.pulsar.io.iotdb` 沿用 Pulsar IO 连接器命名约定，不代表 Apache 软件基金会拥有该项目，也不表示与之存在隶属关系。
+
