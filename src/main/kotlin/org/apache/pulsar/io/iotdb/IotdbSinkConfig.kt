@@ -30,6 +30,9 @@ data class IotdbSinkConfig(
     @FieldDoc(required = true, defaultValue = "", help = "IoTDB Table model database")
     val database: String,
 
+    @FieldDoc(required = false, defaultValue = "table", help = "IoTDB data model: table or tree")
+    val model: String = "table",
+
     @FieldDoc(required = true, defaultValue = "", sensitive = true, help = "IoTDB REST username")
     val username: String,
 
@@ -69,7 +72,15 @@ data class IotdbSinkConfig(
         require(!uri.host.isNullOrBlank() && uri.userInfo == null && uri.query == null && uri.fragment == null) {
             "restUrl must contain a host and must not embed credentials, a query, or a fragment"
         }
-        require(isIdentifier(database)) { "database must be a simple IoTDB Table database identifier" }
+        require(model.equals("table", true) || model.equals("tree", true)) {
+            "model must be table or tree"
+        }
+        if (model.equals("table", true)) {
+            require(isIdentifier(database)) { "database must be a simple IoTDB Table database identifier" }
+        } else {
+            require(isTreePath(database)) { "database must be a root-qualified IoTDB Tree path" }
+            require(tagColumns.isEmpty()) { "tagColumns is only supported in table model" }
+        }
         require(username.isNotBlank()) { "username is required" }
         require(password.isNotEmpty()) { "password is required" }
         require(isIdentifier(timestampColumn)) { "timestampColumn must be a simple JSON field name" }
@@ -114,6 +125,7 @@ data class IotdbSinkConfig(
             return IotdbSinkConfig(
                 restUrl = json.string("restUrl"),
                 database = json.string("database"),
+                model = json.string("model", "table"),
                 username = json.string("username"),
                 password = json.string("password"),
                 timestampColumn = json.string("timestampColumn", "timestamp"),
@@ -127,6 +139,9 @@ data class IotdbSinkConfig(
         }
 
         internal fun isIdentifier(value: String): Boolean = value.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))
+
+        internal fun isTreePath(value: String): Boolean =
+            value.split('.').let { parts -> parts.size >= 2 && parts.first() == "root" && parts.all(::isIdentifier) }
 
         private fun JsonObject.string(name: String, default: String? = null): String {
             val value = get(name)

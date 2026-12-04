@@ -1,15 +1,16 @@
-# Pulsar IoTDB Table Sink
+# Pulsar IoTDB Sink
 
 [English](README.md) | 中文
 
-一个 Apache Pulsar IO sink 连接器，通过 REST Table v1 API（`/rest/table/v1/insertTablet`）把 JSON 消息写入 IoTDB 的 Table 模型数据库。
+一个 Apache Pulsar IO sink 连接器，通过对应的 REST tablet API 把 JSON 消息写入 IoTDB Tree 或 Table 模型。
 
 [![CI](https://github.com/iotdb-ecosystem/pulsar-io-iotdb-sink/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/iotdb-ecosystem/pulsar-io-iotdb-sink/actions/workflows/ci.yml)
 
 ## 功能说明
 
 - 实现 Pulsar IO 的 `Sink<ByteArray>` 接口；每条记录必须带 `TARGET` 属性（不带限定的表名），并接受 `ACTION=INSERT`，其它动作会被拒绝。
-- 把 JSON 负载转换成一次 Table `insertTablet` 请求：配置的时间戳字段变成 `timestamps`，`tagColumns` 变成 TAG 列，其余字段变成 FIELD 值。
+- 通过 `model` 选择 Tree 或 Table，默认保持 Table 模式。配置的时间戳字段写入 `timestamps`；Table 模式把 `tagColumns` 映射为 TAG 列，其余字段映射为 FIELD 值；Tree 模式则将其余字段映射为测点。
+- Tree 模式调用 `/rest/v1/insertTablet`，Table 模式调用 `/rest/table/v1/insertTablet`。
 - 只有端点返回 HTTP 成功且应用码为 `200` 时才确认记录；其它结果都会抛异常，交由 Pulsar 重新投递（至少一次语义）。
 - 支持可选的 `fieldTypes` 类型覆盖、`timestampPrecision`（`ms`、`us`、`ns`）、用于本地 ISO 时间戳的 `timezone` 以及 HTTP 超时。
 
@@ -17,7 +18,7 @@
 
 | IoTDB 版本 | 数据模型 | 协议 | JDK |
 |---|---|---|---|
-| 2.x | Table | HTTP REST，Table v1（`/rest/table/v1/insertTablet`） | Java 8 及以上 |
+| 2.x | Tree 与 Table | HTTP REST（`/rest/v1/insertTablet`、`/rest/table/v1/insertTablet`） | Java 8 及以上 |
 
 - 使用 Kotlin 2.2 针对 Pulsar IO 2.8.0（`pulsar-io-core`、`pulsar-functions-api`）编写；由 Gson 解析负载。
 - 打包为 Pulsar IO NAR，因此 sink 部署在 Pulsar 2.8 broker 旁边。
@@ -40,14 +41,15 @@ mvn -B -ntp verify
 mvn -B -ntp verify
 ```
 
-5 个单元测试针对本地 HTTP 服务器运行 sink，其中的 `Record` 与 `SinkContext` 替身由 test 作用域的 `pulsar-client` 依赖构造；不需要 broker，也不需要 IoTDB 实例，这正是 CI 执行的命令。`IotdbSinkRemoteSmokeTest` 在未设置 `IOTDB_REST_URL`（以及可选的 `IOTDB_USERNAME`、`IOTDB_PASSWORD`）时跳过；设置后会写入一个唯一命名的数据库并在结束后删除。
+6 个单元测试针对本地 HTTP 服务器运行 sink，其中的 `Record` 与 `SinkContext` 替身由 test 作用域的 `pulsar-client` 依赖构造；不需要 broker，也不需要 IoTDB 实例，这正是 CI 执行的命令。`IotdbSinkRemoteSmokeTest` 在未设置 `IOTDB_REST_URL`（以及可选的 `IOTDB_USERNAME`、`IOTDB_PASSWORD`）时跳过；设置后会写入一个唯一命名的数据库并在结束后删除。
 
 ## 配置
 
 | 配置项 | 默认值 | 含义 |
 |---|---|---|
 | `restUrl` | 必填 | IoTDB REST 基础 URL，支持 HTTP 或 HTTPS |
-| `database` | 必填 | 目标 Table 模型数据库 |
+| `model` | `table` | `table` 或 `tree` |
+| `database` | 必填 | Table 模式下的数据库名；Tree 模式下为 root 限定的路径，例如 `root.telemetry` |
 | `username`、`password` | 必填 | Basic 认证凭据 |
 | `timestampColumn` | `timestamp` | 保存毫秒时间戳或 ISO-8601 时间戳的 JSON 字段 |
 | `tagColumns` | `[]` | 映射为 TAG 列的 JSON 字段 |
@@ -60,6 +62,7 @@ mvn -B -ntp verify
 ```json
 {
   "restUrl": "http://iotdb:18080",
+  "model": "table",
   "database": "telemetry",
   "username": "root",
   "password": "replace-me",
@@ -71,10 +74,12 @@ mvn -B -ntp verify
 }
 ```
 
+Tree 模式请将 `model` 设为 `tree`，将 `database` 设为类似 `root.telemetry` 的 root 限定路径，不配置 `tagColumns`，并通过相对设备路径设置 `TARGET`，例如 `workshop.sensor1`。
+
 ## 使用
 
 ```sh
-pulsar-admin sinks create --name iotdb-table \
+pulsar-admin sinks create --name iotdb-sink \
   --archive target/pulsar-io-iotdb-sink-2.8.0.nar \
   --inputs persistent://public/default/telemetry \
   --sink-config-file iotdb-sink.json
@@ -88,7 +93,7 @@ ACTION=INSERT
 {"timestamp":"2026-11-19T09:15:00Z","device":"sensor-1","temperature":21.5,"note":null}
 ```
 
-目标表必须已经存在，且 TAG 列与 FIELD 列兼容。投递语义为至少一次：如果网络结果不确定后 Pulsar 重试，同一时间戳可能被写入两次。
+目标表必须已经存在，且 TAG 列与 FIELD 列兼容。Tree 模式下，`TARGET` 表示配置的 root 路径之下的设备。投递语义为至少一次：如果网络结果不确定后 Pulsar 重试，同一时间戳可能被写入两次。
 
 ## 项目状态
 

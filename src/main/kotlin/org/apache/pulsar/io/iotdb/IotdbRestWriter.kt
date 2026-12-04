@@ -31,8 +31,13 @@ internal class IotdbRestWriter(private val config: IotdbSinkConfig) {
 
     fun insert(payload: JsonObject) {
         val body = payload.toString().toByteArray(StandardCharsets.UTF_8)
+        val endpoint = if (config.model.equals("tree", true)) {
+            "/rest/v1/insertTablet"
+        } else {
+            "/rest/table/v1/insertTablet"
+        }
         val connection = try {
-            URI.create(config.baseUrl() + "/rest/table/v1/insertTablet").toURL()
+            URI.create(config.baseUrl() + endpoint).toURL()
                 .openConnection() as HttpURLConnection
         } catch (error: IOException) {
             throw IllegalStateException("Could not connect to the configured IoTDB REST endpoint", error)

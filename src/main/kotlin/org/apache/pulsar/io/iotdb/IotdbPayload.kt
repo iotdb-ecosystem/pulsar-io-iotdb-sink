@@ -33,8 +33,15 @@ import java.util.Locale
 
 internal object IotdbPayload {
     fun build(config: IotdbSinkConfig, target: String, entity: JsonElement): JsonObject {
-        require(IotdbSinkConfig.isIdentifier(target)) {
-            "TARGET must be a simple IoTDB table identifier"
+        if (config.model.equals("table", true)) {
+            require(IotdbSinkConfig.isIdentifier(target)) {
+                "TARGET must be a simple IoTDB table identifier"
+            }
+        } else {
+            val pathParts = target.split('.')
+            require(pathParts.firstOrNull() != "root" && pathParts.all(IotdbSinkConfig::isIdentifier)) {
+                "TARGET must be a relative IoTDB Tree device path"
+            }
         }
         require(entity.isJsonObject) { "IoTDB sink messages must contain a JSON object" }
 
@@ -53,6 +60,10 @@ internal object IotdbPayload {
             ?: throw IllegalArgumentException("Message timestamp field '${config.timestampColumn}' is null")
         require(!timeValue.isJsonNull) { "Message timestamp field '${config.timestampColumn}' is null" }
         require(valuesByName.isNotEmpty()) { "Message must contain at least one data field in addition to its timestamp" }
+
+        if (config.model.equals("tree", true)) {
+            return buildTreePayload(config, target, timeValue, valuesByName)
+        }
 
         val payload = JsonObject()
         payload.addProperty("database", config.database)
@@ -92,6 +103,34 @@ internal object IotdbPayload {
         val rows = JsonArray()
         rows.add(row)
         payload.add("values", rows)
+        return payload
+    }
+
+    private fun buildTreePayload(
+        config: IotdbSinkConfig,
+        target: String,
+        timeValue: JsonElement,
+        valuesByName: Map<String, JsonElement>,
+    ): JsonObject {
+        val payload = JsonObject()
+        payload.addProperty("deviceId", "${config.database}.$target")
+        val measurements = JsonArray()
+        val dataTypes = JsonArray()
+        val row = JsonArray()
+        for ((name, value) in valuesByName) {
+            measurements.add(name)
+            val explicitType = config.fieldTypes.entries.firstOrNull { it.key.equals(name, true) }?.value
+            val type = explicitType?.uppercase(Locale.ROOT) ?: inferType(value, name)
+            dataTypes.add(type)
+            row.add(toFieldValue(value, type, name))
+        }
+        payload.add("measurements", measurements)
+        payload.add("dataTypes", dataTypes)
+        payload.add("timestamps", JsonArray().apply {
+            add(toIotdbTime(toEpochMillis(timeValue, ZoneId.of(config.timezone)), config.timestampPrecision))
+        })
+        payload.add("values", JsonArray().apply { add(row) })
+        payload.addProperty("isAligned", false)
         return payload
     }
 

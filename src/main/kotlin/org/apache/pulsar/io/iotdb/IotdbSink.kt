@@ -40,7 +40,7 @@ class IotdbSink : Sink<ByteArray> {
     override fun write(record: Record<ByteArray>) {
         val action = record.properties["ACTION"] ?: "INSERT"
         require(action.equals("INSERT", true)) {
-            "IoTDB Table sink supports ACTION=INSERT only; received '$action'"
+            "IoTDB ${sinkConfig.model} sink supports ACTION=INSERT only; received '$action'"
         }
         val target = record.properties["TARGET"]
             ?: throw IllegalArgumentException("Required property 'TARGET' for action '$action' not set")

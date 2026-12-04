@@ -48,6 +48,7 @@ class IotdbSinkTest {
         assertEquals(config.baseUrl(), "http://localhost:18080")
         assertEquals(config.timestampPrecision, "ms")
         assertEquals(config.timestampColumn, "timestamp")
+        assertEquals(config.model, "table")
         var validationError: IllegalArgumentException? = null
         try {
             IotdbSinkConfig.from(
@@ -81,12 +82,27 @@ class IotdbSinkTest {
     }
 
     @Test
+    fun treePayloadMapsOneDeviceRowToTreeTabletShape() {
+        val config = config(model = "tree")
+        val entity = JsonParser.parseString("""{"timestamp":1700000000000,"temperature":21.5,"active":true}""")
+
+        val payload = IotdbPayload.build(config, "workshop1.sensor1", entity)
+
+        assertEquals(payload.get("deviceId").asString, "root.telemetry.workshop1.sensor1")
+        assertEquals(payload.getAsJsonArray("measurements").toString(), "[\"temperature\",\"active\"]")
+        assertEquals(payload.getAsJsonArray("dataTypes").toString(), "[\"DOUBLE\",\"BOOLEAN\"]")
+        assertEquals(payload.getAsJsonArray("timestamps").get(0).asLong, 1700000000000L)
+        assertEquals(payload.getAsJsonArray("values").get(0).toString(), "[21.5,true]")
+    }
+
+    @Test
     fun sinkPostsAuthenticatedTabletAndAcknowledgesOnlyAfterSuccess() {
         val status = AtomicInteger(200)
         val body = AtomicReferenceString("{\"code\":200,\"message\":\"SUCCESS_STATUS\"}")
         val requestBody = AtomicReferenceString("")
         val authorization = AtomicReferenceString("")
-        val server = server(status, body, requestBody, authorization)
+        val endpoint = AtomicReferenceString("")
+        val server = server(status, body, requestBody, authorization, endpoint)
         try {
             val sink = IotdbSink()
             sink.open(configMap(server.address.port), context())
@@ -96,6 +112,32 @@ class IotdbSinkTest {
             assertTrue(acked.get())
             assertEquals(authorization.get(), "Basic cm9vdDpzZWNyZXQ=")
             assertEquals(requestBody.get().let { JsonParser.parseString(it).asJsonObject.get("table").asString }, "readings")
+            assertEquals(endpoint.get(), "/rest/table/v1/insertTablet")
+            sink.close()
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun treeSinkUsesTreeEndpointAndAcknowledgesSuccess() {
+        val status = AtomicInteger(200)
+        val body = AtomicReferenceString("{\"code\":200,\"message\":\"SUCCESS_STATUS\"}")
+        val requestBody = AtomicReferenceString("")
+        val authorization = AtomicReferenceString("")
+        val endpoint = AtomicReferenceString("")
+        val server = server(status, body, requestBody, authorization, endpoint)
+        try {
+            val sink = IotdbSink()
+            sink.open(configMap(server.address.port, "tree"), context())
+            val acked = AtomicBoolean(false)
+            sink.write(record(acked, "workshop1.sensor1"))
+
+            val payload = JsonParser.parseString(requestBody.get()).asJsonObject
+            assertTrue(acked.get())
+            assertEquals(endpoint.get(), "/rest/v1/insertTablet")
+            assertEquals(payload.get("deviceId").asString, "root.telemetry.workshop1.sensor1")
+            assertEquals(payload.getAsJsonArray("measurements").toString(), "[\"device\",\"temperature\"]")
             sink.close()
         } finally {
             server.stop(0)
@@ -106,7 +148,7 @@ class IotdbSinkTest {
     fun sinkDoesNotAcknowledgeIoTdbApplicationErrors() {
         val status = AtomicInteger(200)
         val body = AtomicReferenceString("{\"code\":305,\"message\":\"schema unavailable\"}")
-        val server = server(status, body, AtomicReferenceString(""), AtomicReferenceString(""))
+        val server = server(status, body, AtomicReferenceString(""), AtomicReferenceString(""), AtomicReferenceString(""))
         try {
             val sink = IotdbSink()
             sink.open(configMap(server.address.port), context())
@@ -128,10 +170,15 @@ class IotdbSinkTest {
         }
     }
 
-    private fun config(timestampPrecision: String = "ms", tagColumns: List<String> = emptyList()) =
+    private fun config(
+        timestampPrecision: String = "ms",
+        tagColumns: List<String> = emptyList(),
+        model: String = "table",
+    ) =
         IotdbSinkConfig(
             restUrl = "http://localhost:18080",
-            database = "telemetry",
+            database = if (model == "tree") "root.telemetry" else "telemetry",
+            model = model,
             username = "root",
             password = "secret",
             timestampColumn = "timestamp",
@@ -143,13 +190,15 @@ class IotdbSinkTest {
             readTimeoutMs = 1000,
         ).validate()
 
-    private fun configMap(port: Int): MutableMap<String, Any?> = mutableMapOf(
+    private fun configMap(port: Int, model: String = "table"): MutableMap<String, Any?> = mutableMapOf<String, Any?>(
         "restUrl" to "http://127.0.0.1:$port",
-        "database" to "telemetry",
+        "database" to if (model == "tree") "root.telemetry" else "telemetry",
+        "model" to model,
         "username" to "root",
         "password" to "secret",
-        "tagColumns" to listOf("device"),
-    )
+    ).apply {
+        if (model == "table") put("tagColumns", listOf("device"))
+    }
 
     private fun context(): SinkContext = proxy(SinkContext::class.java) { method, _ ->
         when (method) {
@@ -158,9 +207,9 @@ class IotdbSinkTest {
         }
     }
 
-    private fun record(acked: AtomicBoolean): Record<ByteArray> = proxy(Record::class.java) { method, _ ->
+    private fun record(acked: AtomicBoolean, target: String = "readings"): Record<ByteArray> = proxy(Record::class.java) { method, _ ->
         when (method) {
-            "getProperties" -> mapOf("ACTION" to "INSERT", "TARGET" to "readings")
+            "getProperties" -> mapOf("ACTION" to "INSERT", "TARGET" to target)
             "getValue" -> """{"timestamp":1700000000000,"device":"sensor-1","temperature":21.5}""".toByteArray(StandardCharsets.UTF_8)
             "ack" -> {
                 acked.set(true)
@@ -181,11 +230,13 @@ class IotdbSinkTest {
         body: AtomicReferenceString,
         requestBody: AtomicReferenceString,
         authorization: AtomicReferenceString,
+        endpoint: AtomicReferenceString,
     ): HttpServer {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/rest/table/v1/insertTablet") { exchange ->
+        server.createContext("/") { exchange ->
             requestBody.set(String(readAll(exchange), StandardCharsets.UTF_8))
             authorization.set(exchange.requestHeaders.getFirst("Authorization") ?: "")
+            endpoint.set(exchange.requestURI.path)
             val response = body.get().toByteArray(StandardCharsets.UTF_8)
             exchange.responseHeaders.set("Content-Type", "application/json")
             exchange.sendResponseHeaders(status.get(), response.size.toLong())
