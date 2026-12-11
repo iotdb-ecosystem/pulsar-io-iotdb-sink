@@ -94,6 +94,10 @@ The table must exist with compatible TAG and FIELD columns. Delivery is at least
 
 Upstream candidate. Intended for the Apache Pulsar IO connector catalog; maintainers of that catalog are welcome to adopt this code — open an issue and we will transfer or co-maintain it.
 
+## Provenance
+
+This project is the Apache IoTDB counterpart of [`JueShanCoder/pulsar-io-tdengine`](https://github.com/JueShanCoder/pulsar-io-tdengine), a TDengine sink integration. The upstream repository publishes no reusable license, so this is an independent implementation written for Apache IoTDB and referenced for scope and behaviour only; no upstream code is included.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
